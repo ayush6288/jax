@@ -839,6 +839,57 @@ class LaxScipySpecialFunctionsTest(jtu.JaxTestCase):
     self._CheckAgainstNumpy(osp_special.betainc, lsp_special.betainc, args_maker, rtol=rtol)
     self._CompileAndCheck(lsp_special.betainc, args_maker, rtol=rtol)
 
+  @jtu.run_on_devices("cpu", "gpu")
+  def testBetaIncLargeParamAndSymmetryUlp(self):
+    # Regression test for https://github.com/jax-ml/jax/issues/41678:
+    # certified 60-digit mpmath references for large (a, b) and b <= 1 regimes.
+    certified = [
+        (170.14007970410853, 7.063291545468863, 0.381646572597626,
+         1.732454973013431e-62),
+        (164.93605942738154, 0.027065444102122704, 0.6156738229997158,
+         8.66909529056035e-39),
+        (5.071001278782578, 0.11186044140964943, 0.8874567825471773,
+         0.05918570630242508),
+        (50.0, 60.0, 0.45, 0.4642352914306036),
+        (0.6729797933675461, 0.01446774277865901, 0.9425232008397618,
+         0.050057453983172885),
+        (161.2687, 168.6154, 0.480072, 0.3750426876241882),
+        (30.3802, 0.0128, 0.988466, 0.010285604368415625),
+        (166.0158, 17.6924, 0.017598, 7.154967551672527e-269),
+        (156.963, 0.874, 0.035352, 6.953467846315978e-229),
+        (1e-12, 50.0, 0.5, 1.0),
+        (50.0, 1e-12, 0.5, 3.4855905508530146e-29),
+    ]
+    a = np.array([p[0] for p in certified], dtype=np.float64)
+    b = np.array([p[1] for p in certified], dtype=np.float64)
+    x = np.array([p[2] for p in certified], dtype=np.float64)
+    ref = np.array([p[3] for p in certified], dtype=np.float64)
+
+    with jax.enable_x64():
+      betainc = jax.jit(lsp_special.betainc)
+      got = np.asarray(betainc(a, b, x), dtype=np.float64)
+      ulps = np.abs(got - ref) / np.abs(np.spacing(ref))
+      self.assertLessEqual(float(np.max(ulps)), 32.0)
+
+      # Also verify float64 batch-independence on small-b inputs.
+      single = np.array(
+          [float(betainc(a[i], b[i], x[i])) for i in range(len(certified))],
+          dtype=np.float64,
+      )
+      self.assertArraysEqual(got, single)
+
+    # Verify float32 accuracy on the subset well above float32 underflow.
+    f32_mask = ref > 1e-30
+    got32 = np.asarray(
+        jax.jit(lsp_special.betainc)(
+            a[f32_mask].astype(np.float32),
+            b[f32_mask].astype(np.float32),
+            x[f32_mask].astype(np.float32),
+        ),
+        dtype=np.float32,
+    )
+    self.assertAllClose(got32, ref[f32_mask].astype(np.float32), rtol=1e-5)
+
   @jtu.sample_product(dtype=float_dtypes)
   def testHyp2f1SpecialCases(self, dtype):
     eps = np.finfo(dtype).eps
